@@ -64,8 +64,19 @@ class DownloadEngine(
      */
     val isolated: Boolean = androidIsolation && Build.VERSION.SDK_INT >= 30
 
-    /** Starts the engine process and its session with [options] (aria2's global options). */
-    suspend fun start(options: Map<String, String> = emptyMap()): DownloadEngine {
+    /**
+     * Starts the engine process and its session with [options] (aria2's global options). A start that met a reused,
+     * already locked-down process (its answer is [EngineService.REUSED], or an older engine's -114) is tried once more,
+     * once that process has ended, on a fresh one (Droidtop/tracker#930).
+     */
+    suspend fun start(options: Map<String, String> = emptyMap()): DownloadEngine = try {
+        startOnce(options)
+    } catch (e: IllegalStateException) {
+        val message = e.message.orEmpty()
+        if (EngineService.REUSED in message || "(-114)" in message) startOnce(options) else throw e
+    }
+
+    private suspend fun startOnce(options: Map<String, String>): DownloadEngine {
         check(engine == null) { "the engine is started" }
         root.mkdirs()
         File(root, ".state").mkdirs()

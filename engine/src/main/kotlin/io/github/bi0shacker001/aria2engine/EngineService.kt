@@ -69,10 +69,15 @@ open class EngineService : Service() {
                 // Below Android 11 an isolated process cannot use a socket it was handed, so the brokered network does
                 // not work there and the host binds EngineOpenService instead (docs/design.md, "Processes").
                 if (isolated && Build.VERSION.SDK_INT < 30) return "error: the isolated engine needs Android 11 or later"
+                // A process whose lockdown is already on (Android kept it cached after an earlier engine's service was
+                // destroyed, and bound it again) cannot lock down a second time: sbx_lockdown answers -114 (EALREADY).
+                // It ends, and the host starts again on a fresh process (Droidtop/tracker#930).
+                if (lockedDown) return endAfter(REUSED)
                 val report = EngineNative.lockdown(broker.detachFd(), arrayOf(EngineConfig.CLAIM), isolated)
                 // The lockdown holds for the life of the process, so a start that fails after it ends the process:
                 // the host's next start binds a fresh one, never this one again.
                 if (report != "on") return endAfter(report)
+                lockedDown = true
                 val options = EngineConfig.sessionOptions(keys.zip(values).toMap())
                 val session = EngineNative.sessionNew(options.keys.toTypedArray(), options.values.toTypedArray())
                 if (session == 0L) return endAfter("error: libaria2 refused the session (its log: ${EngineConfig.LOG})")
@@ -159,9 +164,19 @@ open class EngineService : Service() {
     override fun onDestroy() {
         thread?.finish()
         super.onDestroy()
+        // A locked-down process must never serve another start: end it rather than leave it cached for Android to
+        // bind again (Droidtop/tracker#930).
+        if (lockedDown) android.os.Process.killProcess(android.os.Process.myPid())
     }
 
-    private companion object {
-        const val TAG = "aria2engine"
+    companion object {
+        private const val TAG = "aria2engine"
+
+        /** The start answer from a process whose lockdown was already on; the host starts again on a fresh one. */
+        const val REUSED = "error: reused engine process"
+
+        /** Whether this process's lockdown is on. Process-wide: a new service instance in a reused process sees it. */
+        @Volatile
+        private var lockedDown = false
     }
 }
